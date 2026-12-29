@@ -101,10 +101,33 @@ function Assert-SafeZip($zipPath) {
     }
 }
 
+# OpenSSL 3 checks the Ed25519 signature. Windows has no OpenSSL of its own, but
+# Git for Windows bundles one, so look there when PATH has none.
+function Find-OpenSsl {
+    $onPath = Get-Command openssl -ErrorAction SilentlyContinue
+    if ($onPath) { return $onPath.Source }
+    $roots = @($env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:LOCALAPPDATA) | Where-Object { $_ }
+    $places = @(
+        'Git\usr\bin\openssl.exe',
+        'Git\mingw64\bin\openssl.exe',
+        'Programs\Git\usr\bin\openssl.exe',
+        'Programs\Git\mingw64\bin\openssl.exe'
+    )
+    foreach ($root in $roots) {
+        foreach ($place in $places) {
+            $candidate = Join-Path $root $place
+            if (Test-Path -LiteralPath $candidate) { return $candidate }
+        }
+    }
+    return $null
+}
+
 function Verify-PublisherSignature($archive, $signature, $publicKey) {
-    $openssl = Get-Command openssl -ErrorAction SilentlyContinue
-    if (-not $openssl) { Fail 'OpenSSL is required to verify the publisher signature' }
-    & $openssl.Source pkeyutl -verify -rawin -pubin -inkey $publicKey -in $archive -sigfile $signature | Out-Null
+    $openssl = Find-OpenSsl
+    if (-not $openssl) {
+        Fail 'cannot check the publisher signature: no OpenSSL was found. Install Git for Windows (it bundles OpenSSL) or OpenSSL 3, then run this again'
+    }
+    & $openssl pkeyutl -verify -rawin -pubin -inkey $publicKey -in $archive -sigfile $signature | Out-Null
     if ($LASTEXITCODE -ne 0) { Fail 'publisher signature verification failed (refusing to install)' }
 }
 
