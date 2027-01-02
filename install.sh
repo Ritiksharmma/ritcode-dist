@@ -72,6 +72,12 @@ resolve_release() {
 		die "could not reach the GitHub Releases API at $url"
 }
 
+# The recent releases, newest first. Not every release is built for every platform.
+recent_releases() {
+	curl -fsSL -H "Accept: application/vnd.github+json" "$API/releases?per_page=30" ||
+		die "could not reach the GitHub Releases API at $API/releases"
+}
+
 # Pull every asset download URL out of the release JSON without needing jq.
 asset_urls() {
 	grep -oE '"browser_download_url"[[:space:]]*:[[:space:]]*"[^"]+"' |
@@ -350,8 +356,15 @@ main() {
 	urls=$(printf '%s' "$json" | asset_urls)
 
 	archive_url=$(printf '%s\n' "$urls" | grep -E "${target}\.tar\.gz$" | head -n1 || true)
-	sha_url=$(printf '%s\n' "$urls" | grep -E "${target}\.tar\.gz\.sha256$" | head -n1 || true)
-	sig_url=$(printf '%s\n' "$urls" | grep -E "${target}\.tar\.gz\.sig$" | head -n1 || true)
+	if [ -z "$archive_url" ] && [ -z "${RITCODE_VERSION:-}" ]; then
+		say "RitCode: the newest release has no build for $target; taking the last one that has"
+		json=$(recent_releases)
+		urls=$(printf '%s' "$json" | asset_urls)
+		archive_url=$(printf '%s\n' "$urls" | grep -E "${target}\.tar\.gz$" | head -n1 || true)
+	fi
+	# Checksum and signature of that very archive, never of another release.
+	sha_url=$(printf '%s\n' "$urls" | grep -Fx "$archive_url.sha256" | head -n1 || true)
+	sig_url=$(printf '%s\n' "$urls" | grep -Fx "$archive_url.sig" | head -n1 || true)
 	[ -n "$archive_url" ] || die "no archive asset found for $target in the release"
 	[ -n "$sha_url" ] || die "no checksum asset found for $target in the release"
 	[ -n "$sig_url" ] || die "no publisher signature found for $target in the release"

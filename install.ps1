@@ -36,7 +36,7 @@ function Say($msg) { Write-Host $msg }
 function Get-Target {
     switch ($env:PROCESSOR_ARCHITECTURE) {
         'AMD64' { return 'x86_64-pc-windows-msvc' }
-        'ARM64' { Fail 'arm64 Windows is not supported yet (wave 1 ships x86_64 only)' }
+        'ARM64' { Fail 'arm64 Windows is not supported yet; RitCode is built for x86_64 Windows' }
         default { Fail "unsupported architecture: $($env:PROCESSOR_ARCHITECTURE)" }
     }
 }
@@ -61,6 +61,31 @@ function Resolve-Release {
     catch {
         Fail "could not reach the GitHub Releases API at $url ($($_.Exception.Message))"
     }
+}
+
+# The archive of a release for this target, or nothing.
+function Find-Archive($release, $target) {
+    $exact = $release.assets | Where-Object { $_.name -eq "ritcode-$($release.tag_name)-$target.zip" } | Select-Object -First 1
+    if ($exact) { return $exact }
+    return $release.assets | Where-Object { $_.name -like "*$target.zip" } | Select-Object -First 1
+}
+
+# Not every release is built for every platform: the newest one that has this target.
+function Resolve-LastBuilt($target) {
+    $url = "$Api/releases?per_page=30"
+    try {
+        $recent = Invoke-RestMethod -Uri $url -Headers @{
+            'User-Agent' = 'ritcode-installer'
+            'Accept'     = 'application/vnd.github+json'
+        }
+    }
+    catch {
+        Fail "could not reach the GitHub Releases API at $url ($($_.Exception.Message))"
+    }
+    foreach ($one in $recent) {
+        if (Find-Archive $one $target) { return $one }
+    }
+    return $null
 }
 
 # ---- 3. path-traversal guard for the zip -------------------------------------
@@ -169,9 +194,11 @@ $target = Get-Target
 Say "RitCode: resolving the latest release for $target"
 
 $release = Resolve-Release
-$archiveAsset = $release.assets | Where-Object { $_.name -eq "ritcode-$($release.tag_name)-$target.zip" } | Select-Object -First 1
-if (-not $archiveAsset) {
-    $archiveAsset = $release.assets | Where-Object { $_.name -like "*$target.zip" } | Select-Object -First 1
+$archiveAsset = Find-Archive $release $target
+if (-not $archiveAsset -and -not $env:RITCODE_VERSION) {
+    Say "RitCode: the newest release has no build for $target; taking the last one that has"
+    $release = Resolve-LastBuilt $target
+    if ($release) { $archiveAsset = Find-Archive $release $target }
 }
 if (-not $archiveAsset) { Fail "no archive asset found for $target in the release" }
 $shaAsset = $release.assets | Where-Object { $_.name -eq "$($archiveAsset.name).sha256" } | Select-Object -First 1
